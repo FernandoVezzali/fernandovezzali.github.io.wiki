@@ -1,61 +1,283 @@
-# Project Tye
+# Frontend Backend sample with tye run
 
-Tye is a developer tool that makes developing, testing, and deploying microservices and distributed applications easier. Project Tye includes a local orchestrator to make developing microservices easier and the ability to deploy microservices to Kubernetes with minimal configuration. 
+This tutorial will demonstrate how to use [`tye run`](/docs/reference/commandline/tye-run.md) to run a multi-project application. If you haven't done so already, follow the [Getting Started Instructions](/docs/getting_started.md) to install tye.
 
-Tye can:
+## Running a single application with tye run
 
-- Simplify microservices development by making it easy to:
-  - Run many services with one command
-  - Use dependencies in containers
-  - Discover addresses of other services using simple conventions
-- Deploy .NET applications to Kubernetes by:
-  - Automatically containerizing .NET applications
-  - Generating Kubernetes manifests with minimal knowledge or configuration
-  - Using the same conventions as development to keep it consistent
+1. Make a new folder called `microservice` and navigate to it:
 
-Want to learn more? Check out our [FAQ](docs/FAQ.md) or [documentation](docs/README.md).
+    ```text
+    mkdir microservice
+    cd microservice
+    ```
 
-## Current Status
+1. Create a frontend project:
 
-Project Tye is an open source experiment at the moment. We are using this time to try radical ideas to improve microservices developer productivity and see what works. 
+    ```text
+    dotnet new razor -n frontend
+    ```
 
-We plan to do releases with new features roughly every 4 weeks.
+1. Run this new project with `tye` command line:
 
-For the duration of the experiment, consider every part of the tye experience to be volatile. We will frequently make additions and changes to features that seem polished. We welcome feedback from anyone who's willing to be an early-adopter with tye; the team wants to know what's working well, and what's missing to build a whole-package .NET microservices developer productivity suite.
+    ```text
+    tye run frontend
+    ```
 
----
+    With just a single application, tye will do two things: start the frontend application and run a dashboard. Navigate to <http://localhost:8000> to see the dashboard running.
 
-[![Build Status](https://dnceng.visualstudio.com/public/_apis/build/status/dotnet/tye/dotnet-tye-ci-public?branchName=main)](https://dnceng.visualstudio.com/public/_build/latest?definitionId=796&branchName=main)
+    The dashboard should show the `frontend` application running.
+
+    - The `Logs` column has a link to view the streaming logs for the service.
+    - The `Bindings` column has links to the listening URLs of the service.
+    
+    Navigate to the `frontend` service using one of the urls on the dashboard in the *Bindings* column. It should be in the form of <http://localhost:[port]> or <https://localhost:[port]>.
+
+    The dashboard will use port 8000 if possible. Services written using ASP.NET Core will have their listening ports assigned randomly if not explicitly configured.
+
+## Running multiple applications with tye run
+
+1. If you haven't already, stop the existing `tye run` command using `Ctrl + C`. Create a backend API that the frontend will call inside of the `microservices/` folder.
+
+    ```text
+    dotnet new webapi -n backend
+    ```
+
+1. Create a solution file and add both projects
+
+    ```text
+    dotnet new sln
+    dotnet sln add frontend backend
+    ```
+
+    You should have a solution called `microservice.sln` that references the `frontend` and `backend` projects.
+
+2. Run the `tye` command line in the folder with the solution.
+
+    ```text
+    tye run
+    ```
+
+    The dashboard should show both the `frontend` and `backend` services. You can navigate to both of them through either the dashboard of the url outputted by `tye run`.
+
+    > :warning: The `backend` service in this example was created using the `webapi` project template and will return an HTTP 404 for its root URL.
+
+## Getting the frontend to communicate with the backend
+
+Now that we have two applications running, let's make them communicate. By default, `tye` enables service discovery by injecting environment variables with a specific naming convention. For more information on, see [service discovery](/docs/reference/service_discovery.md).
+
+1. If you haven't already, stop the existing `tye run` command using `Ctrl + C`. Open the solution in your editor of choice.
+
+2. Add a file `WeatherForecast.cs` to the `frontend` project.
+
+    ```C#
+    using System;
+
+    namespace frontend
+    {
+        public class WeatherForecast
+        {
+            public DateTime Date { get; set; }
+
+            public int TemperatureC { get; set; }
+
+            public int TemperatureF => 32 + (int)(TemperatureC / 0.5556);
+
+            public string Summary { get; set; }
+        }
+    }
+    ```
+
+    This will match the backend `WeatherForecast.cs`.
+
+3. Add a file `WeatherClient.cs` to the `frontend` project with the following contents:
+
+   ```C#
+   using System.Text.Json;
+   using System.Net.Http.Json;
+
+   namespace frontend
+   {
+       public class WeatherClient
+       {
+           private readonly JsonSerializerOptions options = new JsonSerializerOptions()
+           {
+               PropertyNameCaseInsensitive = true,
+               PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+           };
+   
+           private readonly HttpClient client;
+   
+           public WeatherClient(HttpClient client)
+           {
+               this.client = client;
+           }
+   
+           public async Task<WeatherForecast[]> GetWeatherAsync()
+           {
+               return await this.client.GetFromJsonAsync<WeatherForecast[]>("/weatherforecast");
+           }
+       }
+   }
+   ```
+
+4. Add a reference to the `Microsoft.Tye.Extensions.Configuration` package to the frontend project
+
+    ```txt
+    dotnet add frontend/frontend.csproj package Microsoft.Tye.Extensions.Configuration  --version "0.4.0-*"
+    ```
+
+5. Now register this client in `frontend` by adding the following to the existing code in the `Program.cs` file:
+
+   ```C#
+   ...
+   
+   services.AddRazorPages();
+   /** Add the following to wire the client to the backend **/
+   services.AddHttpClient<WeatherClient>(client =>
+   {
+            client.BaseAddress = builder.Configuration.GetServiceUri("backend");
+   });
+   /** End added code **/
+   ...
+   ```
+
+   This will wire up the `WeatherClient` to use the correct URL for the `backend` service.
+
+6. Add a `Forecasts` property to the `Index` page model under `Pages\Index.cshtml.cs` in the `frontend` project.
+
+    ```C#
+    ...
+    public WeatherForecast[] Forecasts { get; set; }
+    ...
+    ```
+
+   Change the `OnGet` method to take the `WeatherClient` to call the `backend` service and store the result in the `Forecasts` property:
+
+   ```C#
+   ...
+   public async Task OnGet([FromServices]WeatherClient client)
+   {
+        Forecasts = await client.GetWeatherAsync();
+   }
+   ...
+   ```
+
+7. Change the `Index.cshtml` razor view to render the `Forecasts` property in the razor page:
+
+   ```cshtml
+   @page
+   @model IndexModel
+   @{
+        ViewData["Title"] = "Home page";
+    }
+
+   <div class="text-center">
+       <h1 class="display-4">Welcome</h1>
+       <p>Learn about <a href="https://docs.microsoft.com/aspnet/core">building Web apps with ASP.NET Core</a>.</p>
+   </div>
+
+   Weather Forecast:
+
+    <table class="table">
+        <thead>
+            <tr>
+                <th>Date</th>
+                <th>Temp. (C)</th>
+                <th>Temp. (F)</th>
+                <th>Summary</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var forecast in @Model.Forecasts)
+            {
+                <tr>
+                    <td>@forecast.Date.ToShortDateString()</td>
+                    <td>@forecast.TemperatureC</td>
+                    <td>@forecast.TemperatureF</td>
+                    <td>@forecast.Summary</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+   ```
+
+8.  Run the project with [`tye run`](/docs/reference/commandline/tye-run.md) and the `frontend` service should be able to successfully call the `backend` service!
+
+    When you visit the `frontend` service you should see a table of weather data. This data was produced randomly in the `backend` service. The fact that you're seeing it in a web UI in the `frontend` means that the services are able to communicate. Unfortunately, this doesn't work out of the box on Linux
+    right now due to how self-signed certificates are handled, please see the workaround [below](#troubleshooting)
+
+## Next Steps
+
+Now that you are able to run a multi-project application with [`tye run`](/docs/reference/commandline/tye-run.md), move on to [the next step (deploy)](01_deploy.md) to learn how to deploy this application to Kubernetes.
 
 
-## Getting Started
+## Troubleshooting
 
-See the getting started instructions and tutorials [here](/docs/getting_started.md).
+### Certificate is invalid exception on Linux
+`dotnet dev-certs ...` doesn't fully work on Linux so you need to generate and trust your own certificate.
 
+#### Generate the certificate
+```sh
+# See https://stackoverflow.com/questions/55485511/how-to-run-dotnet-dev-certs-https-trust
+# for more details
 
-## How to Engage, Contribute, and Give Feedback
+cat << EOF > localhost.conf
+[req]
+default_bits       = 2048
+default_keyfile    = localhost.key
+distinguished_name = req_distinguished_name
+req_extensions     = req_ext
+x509_extensions    = v3_ca
 
-Some of the best ways to contribute are to try things out, file issues, join in design conversations, and make pull-requests.
+[req_distinguished_name]
+commonName                  = Common Name (e.g. server FQDN or YOUR name)
+commonName_default          = localhost
+commonName_max              = 64
 
-- Download our latest daily builds
-- Try tutorials and working with your own projects
-- Log issues if you find problems, or if you have suggestions.
-- Log an issue if you have feedback you want to share with the team.
+[req_ext]
+subjectAltName = @alt_names
 
-Check out the [contributing](/CONTRIBUTING.md) page to see the best places to log issues and start discussions.
+[v3_ca]
+subjectAltName = @alt_names
+basicConstraints = critical, CA:false
+keyUsage = keyCertSign, cRLSign, digitalSignature,keyEncipherment
 
-Thank you for trying out Project Tye! We highly encourage you to provide feedback to help us continue to improve the tool, so we would love to learn more about your experience. Please let us know what you think by filling out our [survey](https://aka.ms/tyesurvey).
+[alt_names]
+DNS.1   = localhost
+DNS.2   = 127.0.0.1
 
-## Reporting security issues and bugs
+EOF
 
-Tye is an experimental project, and as such we expect all users to take responsibility for evaluating the security of their own applications.
+# Generate certificate from config
+openssl req -x509 -nodes -days 365 -newkey rsa:2048 -keyout localhost.key -out localhost.crt \
+    -config localhost.conf
 
-Security issues and bugs should be reported privately, via email, to the Microsoft Security Response Center (MSRC) secure@microsoft.com. You should receive a response within 24 hours. If for some reason you do not, please follow up via email to ensure we received your original message. Further information, including the MSRC PGP key, can be found in the Security TechCenter.
+# Export pfx
+openssl pkcs12 -export -out localhost.pfx -inkey localhost.key -in localhost.crt
 
-## .NET Foundation
+# Import CA as trusted
+sudo cp localhost.crt /usr/local/share/ca-certificates/
+sudo update-ca-certificates 
 
-Tye is a [.NET Foundation](https://www.dotnetfoundation.org/projects) project.
+# Validate the certificate
+openssl verify localhost.crt
+```
 
-This project has adopted the code of conduct defined by the [Contributor Covenant](http://contributor-covenant.org/) to clarify expected behavior in our community. For more information, see the [.NET Foundation Code of Conduct](http://www.dotnetfoundation.org/code-of-conduct).
+Once you have this working, copy `localhost.pfx` into the `backend` directory, then add the following
+to `appsettings.json`
 
-General .NET OSS discussions: [.NET Foundation forums](https://forums.dotnetfoundation.org)
+```json
+{
+  ...
+  "Kestrel": {
+    "Certificates": {
+      "Default": {
+        "Path": "localhost.pfx",
+        "Password": ""
+      }
+    }
+  }
+}
+```
+
+You may still get an untrusted warning with your browser but it will work with dotnet.
